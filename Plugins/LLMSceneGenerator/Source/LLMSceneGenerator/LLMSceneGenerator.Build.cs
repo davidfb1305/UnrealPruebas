@@ -45,7 +45,8 @@ public class LLMSceneGenerator : ModuleRules
 				"SlateCore",
                 "Json",
                 "JsonUtilities",
-                "PythonScriptPlugin" 
+                "PythonScriptPlugin" ,
+                "HTTP"
 				// ... add private dependencies that you statically link with here ...	
 			}
 			);

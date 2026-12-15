@@ -17,6 +17,9 @@
 #include "Serialization/JsonSerializer.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "HttpModule.h"
+#include "Interfaces/IHttpRequest.h"
+#include "Interfaces/IHttpResponse.h"
 
 #include "IPythonScriptPlugin.h" 
 #include "SceneParser.h" 
@@ -49,6 +52,7 @@ void FLLMSceneGeneratorModule::StartupModule()
 	FGlobalTabmanager::Get()->RegisterNomadTabSpawner(LLMSceneGeneratorTabName, FOnSpawnTab::CreateRaw(this, &FLLMSceneGeneratorModule::OnSpawnPluginTab))
 		.SetDisplayName(LOCTEXT("FLLMSceneGeneratorTabTitle", "LLM Scene Generator"))
 		.SetMenuType(ETabSpawnerMenuType::Enabled);
+	messageHistory = TMap<FString, FString>();
 }
 
 void FLLMSceneGeneratorModule::ShutdownModule()
@@ -78,6 +82,23 @@ TSharedRef<SDockTab> FLLMSceneGeneratorModule::OnSpawnPluginTab(const FSpawnTabA
 		.TabRole(ETabRole::NomadTab)
 		[
 			SNew(SVerticalBox)
+				//SERVER DIR 
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(10, 10, 10, 2)
+				[
+					SNew(STextBlock).Text(LOCTEXT("SERVER URL", "SERVER URL"))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(10, 0, 10, 10)
+				[
+					SNew(SEditableTextBox)
+						.Text(FText::FromString(serverURL))
+						.OnTextCommitted_Lambda([this](const FText& InText, ETextCommit::Type CommitType) {
+						serverURL = InText.ToString();
+							})
+				]
 				//JSON FILENAME INPUT
 				+ SVerticalBox::Slot()
 				.AutoHeight()
@@ -139,52 +160,110 @@ TSharedRef<SDockTab> FLLMSceneGeneratorModule::OnSpawnPluginTab(const FSpawnTabA
 						.Text(LOCTEXT("ExecutePythonButton", "▶ Generate JSON via LLM (Python)"))
 						.ButtonColorAndOpacity(FLinearColor(0.0f, 0.5f, 1.0f, 1.0f))
 						.OnClicked_Lambda([this]() -> FReply {
-						AppendLogToTerminal(TEXT("[INFO] Initializing Python subsystem..."));
+						FString FullPrompt = GetSelectedDirectoriesContext() + ParseHistoryToString() + LLMPromptInput;
+						FString CleanedFileName = SceneNameInput.Replace(TEXT("'"), TEXT("\\'"));
 
-						IPythonScriptPlugin* PythonPlugin = IPythonScriptPlugin::Get();
-						if (PythonPlugin)
-						{
+						if (CleanedFileName.IsEmpty()) { CleanedFileName = TEXT("output_scene"); }
 
-							FString ScriptPath = FPaths::ProjectDir() + "GeneradorEscenasJsonLLM_Ollama.py";
+						// Create the request
+						FHttpRequestRef Request = FHttpModule::Get().CreateRequest();
+						Request->SetURL(serverURL);
+						Request->SetVerb(TEXT("POST"));
 
-							FString FullPrompt = GetSelectedDirectoriesContext() + LLMPromptInput;
-							FString CleanedFileName = SceneNameInput.Replace(TEXT("'"), TEXT("\\'"));
+						// Send plain text, return json format
+						Request->SetHeader(TEXT("Content-Type"), TEXT("text/plain; charset=utf-8"));
+						Request->SetHeader(TEXT("Accept"), TEXT("application/json"));
 
-							if (CleanedFileName.IsEmpty()) { CleanedFileName = TEXT("output_scene"); }
+						// 2. Metemos el texto plano en el cuerpo de la petición
+						Request->SetContentAsString(FullPrompt);
 
-							// Step 1: Ejecutar el archivo directamente usando el modo ExecuteFile
-							FPythonCommandEx PythonCommand;
-							PythonCommand.Command = ScriptPath;
-							PythonCommand.ExecutionMode = EPythonCommandExecutionMode::ExecuteFile;
-							PythonCommand.FileExecutionScope = EPythonFileExecutionScope::Public;
 
-							PythonPlugin->ExecPythonCommandEx(PythonCommand);
-							// Step 2: Codificamos FullPrompt SIN alterar (Base64 protege saltos de línea y comillas)
-							FString Base64Prompt = FBase64::Encode(FullPrompt);
-
-							// Decodificamos en Python y llamamos directamente a tu función
-							FString ExecutionCommand = FString::Printf(
-								TEXT("import base64; pregunta = base64.b64decode('%s').decode('utf-8')"),
-								*Base64Prompt
-							);
-							PythonPlugin->ExecPythonCommand(*ExecutionCommand);
-
-							AppendLogToTerminal(TEXT("[INFO] Processing prompt using Guidance and Ministral-3B..."));
-							bool bSuccess = PythonPlugin->ExecPythonCommand(*ExecutionCommand);
-
-							if (bSuccess)
+						Request->OnProcessRequestComplete().BindLambda([this](FHttpRequestPtr Req, FHttpResponsePtr Res, bool bSuccess)
 							{
-								AppendLogToTerminal(TEXT("[SYSTEM] Script finished successfully. You can now press 'Parse the scene to unreal'."));
-							}
-							else
-							{
-								AppendLogToTerminal(TEXT("[ERROR] Execution failed inside the internal Python environment script."));
-							}
-						}
-						else
-						{
-							AppendLogToTerminal(TEXT("[ERROR] PythonScriptPlugin dependency is not accessible."));
-						}
+								if (bSuccess && Res.IsValid() && EHttpResponseCodes::IsOk(Res->GetResponseCode()))
+								{
+									FString JsonString = Res->GetContentAsString();
+
+									FString scenePath = FPaths::ProjectDir() + SceneNameInput +".json";
+
+									bool bSave = FFileHelper::SaveStringToFile(
+										JsonString,
+										*scenePath,
+										FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM
+									);
+
+									if (bSave) {
+										// add to the messageHistory
+										messageHistory.Add(LLMPromptInput, Res->GetContentAsString());
+										AppendLogToTerminal(TEXT("[SYSTEM] Prompt has been added to History'."));
+									}
+									else {
+										AppendLogToTerminal(TEXT("[SYSTEM] ERROR SAVING THE SCENE'."));
+									}
+								}
+								else
+								{
+									AppendLogToTerminal(TEXT("[SYSTEM] HTTP REQUEST ERROR'."));
+									UE_LOG(LogTemp, Error, TEXT("Error en la petición HTTP"));
+								}
+							});
+
+						Request->ProcessRequest();
+
+						///OLD
+						//AppendLogToTerminal(TEXT("[INFO] Initializing Python subsystem..."));
+						//IPythonScriptPlugin* PythonPlugin = IPythonScriptPlugin::Get();
+						//if (PythonPlugin)
+						//{
+
+						//	FString ScriptPath = FPaths::ProjectDir() + "GeneradorEscenasJsonLLM_Ollama.py";
+
+						//	FString FullPrompt = GetSelectedDirectoriesContext() + ParseHistoryToString() + LLMPromptInput;
+						//	FString CleanedFileName = SceneNameInput.Replace(TEXT("'"), TEXT("\\'"));
+
+						//	if (CleanedFileName.IsEmpty()) { CleanedFileName = TEXT("output_scene"); }
+						//	bool bSuccess;
+						//	
+						//	// Step 1: Ejecutar el archivo directamente usando el modo ExecuteFile
+						//	FPythonCommandEx PythonCommand;
+						//	PythonCommand.Command = ScriptPath;
+						//	PythonCommand.ExecutionMode = EPythonCommandExecutionMode::ExecuteFile;
+						//	PythonCommand.FileExecutionScope = EPythonFileExecutionScope::Public;
+
+						//	PythonPlugin->ExecPythonCommandEx(PythonCommand);
+						//	// Step 2: Codificamos FullPrompt SIN alterar (Base64 protege saltos de línea y comillas)
+						//	FString Base64Prompt = FBase64::Encode(FullPrompt);
+
+						//	// Decodificamos en Python y llamamos directamente a tu función
+						//	FString ExecutionCommand = FString::Printf(
+						//		TEXT("import base64; pregunta = base64.b64decode('%s').decode('utf-8')"),
+						//		*Base64Prompt
+						//	);
+						//	PythonPlugin->ExecPythonCommand(*ExecutionCommand);
+
+						//	AppendLogToTerminal(TEXT("[INFO] Processing prompt using Guidance and Ministral-3B..."));
+						//	bool bSuccess = PythonPlugin->ExecPythonCommand(*ExecutionCommand);
+						//	
+						//	
+						//	if (bSuccess)
+						//	{
+						//		AppendLogToTerminal(TEXT("[SYSTEM] Script finished successfully. You can now press 'Parse the scene to unreal'."));
+						//		// Add the prompt and the scene to messegeHistory // TODO se uede modifcar si el servidor nos devuelve el json como texto en vez de archivo
+						//		FString auxRes;
+						//		FString jsonPath = FString(FPaths::ProjectDir() + SceneNameInput);
+						//		FFileHelper::LoadFileToString(auxRes,*jsonPath);
+						//		messagehHistory.Add( LLMPromptInput,auxRes);
+						//		AppendLogToTerminal(TEXT("[SYSTEM] Prompt has been added to History'."));
+						//	}
+						//	else
+						//	{
+						//		AppendLogToTerminal(TEXT("[ERROR] Execution failed inside the internal Python environment script."));
+						//	}
+						//}
+						//else
+						//{
+						//	AppendLogToTerminal(TEXT("[ERROR] PythonScriptPlugin dependency is not accessible."));
+						//}
 
 						return FReply::Handled();
 							})
@@ -602,7 +681,7 @@ void FLLMSceneGeneratorModule::LoadDirConfig()
 
 FString FLLMSceneGeneratorModule::ParserUmapToJsonStream(const FString& path)
 {
-	UE_LOG(LogTemp, Error, TEXT("Mellamo: %s"), *path);
+	UE_LOG(LogTemp, Error, TEXT("Umap path: %s"), *path);
 
 	if (path.IsEmpty())
 	{
@@ -673,6 +752,16 @@ FString FLLMSceneGeneratorModule::ParserUmapToJsonStream(const FString& path)
 	}
 
 	return TEXT("{}");
+}
+
+FString FLLMSceneGeneratorModule::ParseHistoryToString()
+{
+	FString auxString = TEXT("SYSTEM: El historico de las generaciones de esta sesion es el siguiente los distintios mensajes estan separados por $ :\n");
+	for (const auto& aux : messageHistory)
+	{
+		auxString += TEXT("MENSAJE: ") + aux.Key + TEXT(" RESULTADO: ") + aux.Value + TEXT("&");
+	}
+	return auxString;
 }
 
 
