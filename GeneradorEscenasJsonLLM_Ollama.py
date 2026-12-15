@@ -1,10 +1,10 @@
 import asyncio
 import json
 import os
-import sys
 import re
 import traceback
 import uuid
+import logging
 from typing import Any, Dict, List, Optional
 import guidance
 import httpx
@@ -14,11 +14,15 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field, ValidationError
-import subprocess
 import unreal
+
 
 # Cambia a True si deseas forzar la generación inicial con Guidance
 USE_GUIDANCE: bool = True
+# Cambiar el valor numérico para modificar el número de veces que se quiera que en caso de que la escena este mal reparada se llame a reparar
+MAX_NUM_REPARACION: int = 30
+# Inicialización de nuestro log
+logger = logging.getLogger("__name__")
 
 # ==============================================================================
 # CONFIGURACIÓN DE PUERTOS (Los modelos se autodetectan al arrancar)
@@ -161,7 +165,7 @@ async def specialist_handle_rpc(request: Request):
         schema_str = json.dumps(EscenaUnreal.model_json_schema(), ensure_ascii=False)
         modelo_activo = await detectar_modelo_abierto(SPECIALIST_BASE_URL, specialist_llm_client)
 
-        print(f"\n-> [Agente Especialista ({modelo_activo})] Generando JSON en streaming:")
+        logger.info(f"\n Línea 165: [Agente Especialista ({modelo_activo})] Generando JSON en streaming:")
         schema_dict = EscenaUnreal.model_json_schema()
         escnea_json_LLM = await specialist_llm_client.chat.completions.create(
             model=modelo_activo,
@@ -248,7 +252,7 @@ class ACPClient:
         if message.target_agent == "harness_orchestrator":
             try:
                 modelo_orquestador = await detectar_modelo_abierto(ORCHESTRATOR_BASE_URL, self.orchestrator)
-                print(f"-> [ACP Router] Enrutando '{message.task_type}' hacia Orquestador ({modelo_orquestador})...")
+                logger.info(f"Línea 252: [ACP Router] Enrutando '{message.task_type}' hacia Orquestador ({modelo_orquestador})...")
 
                 schema_str = json.dumps(DecisiónHerramienta.model_json_schema(), ensure_ascii=False)
                 system_prompt = (
@@ -277,7 +281,7 @@ class ACPClient:
                 )
 
             except Exception as e:
-                print(f"Error en el Router al procesar EVALUATE_TOOLS: {repr(e)}")
+                logger.exception(f" Línea 281: Error en el Router al procesar EVALUATE_TOOLS: {repr(e)}")
                 return ACPMessage(
                     sender_agent="harness_orchestrator",
                     target_agent=message.sender_agent,
@@ -287,7 +291,7 @@ class ACPClient:
 
         # Delegación por protocolo JSON-RPC 2.0 hacia el agente remoto
         elif message.target_agent in self.remote_agents:
-            print(f"-> [ACP Router] Tarea {message.task_type} de {message.sender_agent} hacia {message.target_agent}")
+            logger.info(f"Línea 291: [ACP Router] Tarea {message.task_type} de {message.sender_agent} hacia {message.target_agent}")
             try:
                 agent_card = await self.discover_remote_agent(message.target_agent)
                 rpc_url = agent_card["url"]
@@ -323,7 +327,7 @@ class ACPClient:
                 )
 
             except Exception as e:
-                print(f"Error crítico {message.sender_agent} no ha podido mandar {message.task_type} a {message.target_agent}: {repr(e)}")
+                logger.exception(f"Línea 327: Error crítico {message.sender_agent} no ha podido mandar {message.task_type} a {message.target_agent}: {repr(e)}")
                 return ACPMessage(
                     sender_agent=message.target_agent,
                     target_agent=message.sender_agent,
@@ -383,7 +387,7 @@ async def leer_recursos_mcp(session_mcp: ClientSession, resources_info: List[Dic
             contenido = resource_data.contents[0].text
             contexto_recursos += f"\n[Recurso MCP ({res['uri']})]: {contenido}"
         except Exception as e:
-            print(f"Advertencia: No se pudo leer el recurso {res['uri']}: {e}")
+            logger.exception(f"Línea 387: Advertencia: No se pudo leer el recurso {res['uri']}: {e}")
     return contexto_recursos
 
 
@@ -457,7 +461,7 @@ async def generar_escena_con_mcp(
             lm += guidance.json(name="decision", schema=DecisiónHerramienta)
         decision = DecisiónHerramienta.model_validate_json(lm["decision"])
     else:
-        print("-> [Harness] Consultando al orquestador si requiere herramientas o recursos...")
+        logger.info(" Línea 461: [Harness] Consultando al orquestador si requiere herramientas o recursos...")
 
         acp_eval_request = ACPMessage(
             sender_agent="user_cli",
@@ -488,16 +492,16 @@ async def generar_escena_con_mcp(
             else:
                 decision = DecisiónHerramienta.model_validate_json(lm_decision_raw)
 
-            print(f"-> [Harness] Decisión validada con éxito. ¿Requiere MCP?: {decision.requiere_mcp}")
+            logger.info(f"Línea 492: [Harness] Decisión validada con éxito. ¿Requiere MCP?: {decision.requiere_mcp}")
 
         except (ValidationError, json.JSONDecodeError, KeyError, TypeError) as err:
-            print(f"Error al evaluar o validar la decisión de herramientas: {err}")
+            logger.exception(f"Línea 495: Error al evaluar o validar la decisión de herramientas: {err}")
             raise err
 
     mcp_context = ""
 
     if decision.requiere_mcp and decision.tool_name:
-        print(f"\n[MCP] Ejecutando herramienta previa: '{decision.tool_name}' con args: {decision.arguments}")
+        logger.info(f"\n Línea 501: [MCP] Ejecutando herramienta previa: '{decision.tool_name}' con args: {decision.arguments}")
 
         mcp_response = await session_mcp.call_tool(
             decision.tool_name,
@@ -510,7 +514,7 @@ async def generar_escena_con_mcp(
             contenido_texto = str(mcp_response.content)
 
         mcp_context = f"\n[Datos obtenidos de Unreal vía MCP ({decision.tool_name})]: {contenido_texto}"
-        print(f"[MCP] Datos recibidos: {mcp_context}")
+        logger.info(f"Línea 514: [MCP] Datos recibidos: {mcp_context}")
 
     prompt_final = (
         "Eres un diseñador de niveles experto de Unreal Engine. Genera la escena final en formato JSON. "
@@ -548,12 +552,12 @@ async def generar_escena_con_mcp(
 
         llmJsonScene = acp_scene_answer.payload["JSON generado"]
 
-        for intento in range(100):
+        for intento in range(MAX_NUM_REPARACION):
             try:
                 escena_validada = EscenaUnreal.model_validate(llmJsonScene)
                 return escena_validada
             except (ValidationError, json.JSONDecodeError, KeyError) as err:
-                print(f"-> [Harness] JSON mal generado (intento {intento + 1}/3), mandando a reparar...")
+                logger.exception(f"Línea 557: [Harness] JSON mal generado (intento {intento + 1}/{MAX_NUM_REPARACION}), mandando a reparar...")
                 llmJsonScene = await reparar_Json(
                     escenaJson=llmJsonScene,
                     err=err,
@@ -569,14 +573,15 @@ async def generar_escena_con_mcp(
 
 
 async def main():
-    print("Iniciando orquestador...")
-
+    #level determina que mesnajes de log vamos a procesar, en nuestro caso pillamos DEBUG que es el más corto de todos para poder pillar todos los mensajes que queramos 
+    logging.basicConfig(filename='GeneradorEscenasPython.log', level=logging.DEBUG) 
+    logging.info("Linea 575: Iniciando orquestador")
     if not USE_GUIDANCE: #Inicialización y detección de los modelos
         await iniciar_servidor_especialista()
         modelo_orq = await detectar_modelo_abierto(ORCHESTRATOR_BASE_URL, orchestrator_client)
         modelo_esp = await detectar_modelo_abierto(SPECIALIST_BASE_URL, specialist_llm_client)
-        print(f"-> Orquestador detectado ({modelo_orq}) en {ORCHESTRATOR_BASE_URL}")
-        print(f"-> Especialista detectado ({modelo_esp}) en {SPECIALIST_BASE_URL} (vía {SPECIALIST_AGENT_URL})")
+        logging.info(f"Línea 580: Orquestador detectado ({modelo_orq}) en {ORCHESTRATOR_BASE_URL}")
+        logging.info(f"Línea 581: Especialista detectado ({modelo_esp}) en {SPECIALIST_BASE_URL} (vía {SPECIALIST_AGENT_URL})")
 
     with open("mcp_server_err.log", "w", encoding="utf-8") as err_file:
         async with stdio_client(server_params, errlog=err_file) as (read, write):
@@ -603,8 +608,8 @@ async def main():
                     for r in resources_mcp.resources
                 ]
 
-                print(f"-> Tools descubiertas: {[t['name'] for t in tools_info]}")
-                print(f"-> Resources descubiertos: {[r['uri'] for r in resources_info]}")
+                logger.info(f"Línea 608: Tools descubiertas: {[t['name'] for t in tools_info]}")
+                logger.info(f"Línea 609: Resources descubiertos: {[r['uri'] for r in resources_info]}")
                 pregunta = "NONE"
                 while True:
                     while pregunta == "NONE":
@@ -627,11 +632,11 @@ async def main():
                         with open(nombre_archivo, "w", encoding="utf-8") as f:
                             f.write(escena.model_dump_json(indent=2))
 
-                        print(f"\nRespuesta final guardada con éxito en: {nombre_archivo}")
+                        logger.info(f"\n Línea 632: Respuesta final guardada con éxito en: {nombre_archivo}")
 
                     except Exception as e:
-                        print(f"Error procesando la solicitud: {e}")
-                        traceback.print_exc()
+                        logger.exception(f"Línea 635: Error procesando la solicitud: {e}")
+                        
                     pregunta = "NONE"
 
 
@@ -639,11 +644,11 @@ if __name__ == "__main__":
     try:
         asyncio.run(main())
     except Exception as e:
-        print("\n" + "=" * 50)
-        print("DETALLE DEL ERROR:")
-        print("=" * 50)
-        traceback.print_exc()
+        logger.error("=" * 50)
+        logger.exception("DETALLE DEL ERROR:")
         if hasattr(e, "exceptions"):
-            for idx, inner_exc in enumerate(e.exceptions):
-                print(f"\n--- Excepción interna {idx + 1} ---")
-                traceback.print_exception(type(inner_exc), inner_exc, inner_exc.__traceback__)
+            for idx, inner_exc in enumerate(e.exceptions, start=1):
+                logger.error(f"--- Excepción interna {idx} ---")
+                # format_exception devuelve una lista de strings en lugar de imprimir en consola
+                error = "".join(traceback.format_exception(inner_exc))
+                logger.error(error)
