@@ -49,6 +49,8 @@ private:
 	FString SceneNameInput;
 	FString LLMPromptInput;
 	FString TerminalOutputText;
+	FString serverURL;
+	TMap<FString, FString> messageHistory;
 
 	// --- DIR TREE ---
 	TArray<TSharedPtr<FDirectoryNode>> RootDirectories;
@@ -111,4 +113,12 @@ private:
 	/// <param name="path">umap path</param>
 	/// <returns></returns>
 	FString ParserUmapToJsonStream(const FString& path);
+
+	/// HISTORY METHODS
+
+	/// <summary>
+	/// Parse the messegeHistory to a FString
+	/// </summary>
+	/// <returns></returns>
+	FString ParseHistoryToString();
 };
