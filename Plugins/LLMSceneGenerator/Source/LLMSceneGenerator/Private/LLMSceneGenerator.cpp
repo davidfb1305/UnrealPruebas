@@ -160,111 +160,37 @@ TSharedRef<SDockTab> FLLMSceneGeneratorModule::OnSpawnPluginTab(const FSpawnTabA
 						.Text(LOCTEXT("ExecutePythonButton", "▶ Generate JSON via LLM (Python)"))
 						.ButtonColorAndOpacity(FLinearColor(0.0f, 0.5f, 1.0f, 1.0f))
 						.OnClicked_Lambda([this]() -> FReply {
-						FString FullPrompt = GetSelectedDirectoriesContext() + ParseHistoryToString() + LLMPromptInput;
-						FString CleanedFileName = SceneNameInput.Replace(TEXT("'"), TEXT("\\'"));
+						IPythonScriptPlugin* PythonPlugin = IPythonScriptPlugin::Get();
+						if (PythonPlugin && PythonPlugin->IsPythonAvailable())
+						{
+							// 1. Ruta completa al script
+							FString ScriptPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("GeneradorEscenasJsonLLM_Ollama.py"));
 
-						if (CleanedFileName.IsEmpty()) { CleanedFileName = TEXT("output_scene"); }
+							// 2. Limpiar comillas dobles del prompt para no romper los argumentos de línea de comandos
+							FString SafePrompt = (GetSelectedDirectoriesContext() + ParseHistoryToString() + LLMPromptInput).Replace(TEXT("\""), TEXT("'"));
+							FString SafeFileName = SceneNameInput.IsEmpty() ? TEXT("output_scene") : SceneNameInput.Replace(TEXT("\""), TEXT(""));
 
-						// Create the request
-						FHttpRequestRef Request = FHttpModule::Get().CreateRequest();
-						Request->SetURL(serverURL);
-						Request->SetVerb(TEXT("POST"));
+							// 3. Construir el comando exactamente como en terminal: "script.py" --prompt "..." --filename "..."
+							FPythonCommandEx PythonCommand;
+							PythonCommand.Command = FString::Printf(
+								TEXT("\"%s\" --prompt \"%s\" --filename \"%s\""),
+								*ScriptPath,
+								*SafePrompt,
+								*SafeFileName
+							);
+							PythonCommand.ExecutionMode = EPythonCommandExecutionMode::ExecuteFile;
+							PythonCommand.FileExecutionScope = EPythonFileExecutionScope::Public;
 
-						// Send plain text, return json format
-						Request->SetHeader(TEXT("Content-Type"), TEXT("text/plain; charset=utf-8"));
-						Request->SetHeader(TEXT("Accept"), TEXT("application/json"));
-
-						// 2. Metemos el texto plano en el cuerpo de la petición
-						Request->SetContentAsString(FullPrompt);
-
-
-						Request->OnProcessRequestComplete().BindLambda([this](FHttpRequestPtr Req, FHttpResponsePtr Res, bool bSuccess)
+							// 4. Ejecutar
+							if (!PythonPlugin->ExecPythonCommandEx(PythonCommand))
 							{
-								if (bSuccess && Res.IsValid() && EHttpResponseCodes::IsOk(Res->GetResponseCode()))
-								{
-									FString JsonString = Res->GetContentAsString();
+								AppendLogToTerminal(FString::Printf(TEXT("[ERROR PYTHON] %s"), *PythonCommand.CommandResult));
+							}
 
-									FString scenePath = FPaths::ProjectDir() + SceneNameInput +".json";
-
-									bool bSave = FFileHelper::SaveStringToFile(
-										JsonString,
-										*scenePath,
-										FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM
-									);
-
-									if (bSave) {
-										// add to the messageHistory
-										messageHistory.Add(LLMPromptInput, Res->GetContentAsString());
-										AppendLogToTerminal(TEXT("[SYSTEM] Prompt has been added to History'."));
-									}
-									else {
-										AppendLogToTerminal(TEXT("[SYSTEM] ERROR SAVING THE SCENE'."));
-									}
-								}
-								else
-								{
-									AppendLogToTerminal(TEXT("[SYSTEM] HTTP REQUEST ERROR'."));
-									UE_LOG(LogTemp, Error, TEXT("Error en la petición HTTP"));
-								}
-							});
-
-						Request->ProcessRequest();
-
-						///OLD
-						//AppendLogToTerminal(TEXT("[INFO] Initializing Python subsystem..."));
-						//IPythonScriptPlugin* PythonPlugin = IPythonScriptPlugin::Get();
-						//if (PythonPlugin)
-						//{
-
-						//	FString ScriptPath = FPaths::ProjectDir() + "GeneradorEscenasJsonLLM_Ollama.py";
-
-						//	FString FullPrompt = GetSelectedDirectoriesContext() + ParseHistoryToString() + LLMPromptInput;
-						//	FString CleanedFileName = SceneNameInput.Replace(TEXT("'"), TEXT("\\'"));
-
-						//	if (CleanedFileName.IsEmpty()) { CleanedFileName = TEXT("output_scene"); }
-						//	bool bSuccess;
-						//	
-						//	// Step 1: Ejecutar el archivo directamente usando el modo ExecuteFile
-						//	FPythonCommandEx PythonCommand;
-						//	PythonCommand.Command = ScriptPath;
-						//	PythonCommand.ExecutionMode = EPythonCommandExecutionMode::ExecuteFile;
-						//	PythonCommand.FileExecutionScope = EPythonFileExecutionScope::Public;
-
-						//	PythonPlugin->ExecPythonCommandEx(PythonCommand);
-						//	// Step 2: Codificamos FullPrompt SIN alterar (Base64 protege saltos de línea y comillas)
-						//	FString Base64Prompt = FBase64::Encode(FullPrompt);
-
-						//	// Decodificamos en Python y llamamos directamente a tu función
-						//	FString ExecutionCommand = FString::Printf(
-						//		TEXT("import base64; pregunta = base64.b64decode('%s').decode('utf-8')"),
-						//		*Base64Prompt
-						//	);
-						//	PythonPlugin->ExecPythonCommand(*ExecutionCommand);
-
-						//	AppendLogToTerminal(TEXT("[INFO] Processing prompt using Guidance and Ministral-3B..."));
-						//	bool bSuccess = PythonPlugin->ExecPythonCommand(*ExecutionCommand);
-						//	
-						//	
-						//	if (bSuccess)
-						//	{
-						//		AppendLogToTerminal(TEXT("[SYSTEM] Script finished successfully. You can now press 'Parse the scene to unreal'."));
-						//		// Add the prompt and the scene to messegeHistory // TODO se uede modifcar si el servidor nos devuelve el json como texto en vez de archivo
-						//		FString auxRes;
-						//		FString jsonPath = FString(FPaths::ProjectDir() + SceneNameInput);
-						//		FFileHelper::LoadFileToString(auxRes,*jsonPath);
-						//		messagehHistory.Add( LLMPromptInput,auxRes);
-						//		AppendLogToTerminal(TEXT("[SYSTEM] Prompt has been added to History'."));
-						//	}
-						//	else
-						//	{
-						//		AppendLogToTerminal(TEXT("[ERROR] Execution failed inside the internal Python environment script."));
-						//	}
-						//}
-						//else
-						//{
-						//	AppendLogToTerminal(TEXT("[ERROR] PythonScriptPlugin dependency is not accessible."));
-						//}
-
+						}
+						else {
+							AppendLogToTerminal(TEXT("[ERROR] PythonPlugin no disponible."));
+						}
 						return FReply::Handled();
 							})
 				]

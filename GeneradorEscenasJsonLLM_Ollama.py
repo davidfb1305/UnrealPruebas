@@ -1,3 +1,4 @@
+import argparse
 import asyncio
 import json
 import os
@@ -30,7 +31,7 @@ logger = logging.getLogger(__name__)
 ORCHESTRATOR_BASE_URL = "http://localhost:11434/v1"   # Puerto de Ollama con OpenCode
 ORCHESTRATOR_API_KEY = "ollama"
 
-SPECIALIST_BASE_URL = "http://localhost:8080/v1"      # Puerto del LLM especialista 
+SPECIALIST_BASE_URL = "http://192.168.1.185:8080"      # Puerto del LLM especialista 
 SPECIALIST_API_KEY = "sk-no-key-required"
 
 SPECIALIST_AGENT_PORT = 8001                          # Puerto interno del servidor ACP
@@ -572,9 +573,8 @@ async def generar_escena_con_mcp(
 # ========================================
 
 
-async def main():
-    #level determina que mesnajes de log vamos a procesar, en nuestro caso pillamos DEBUG que es el más corto de todos para poder pillar todos los mensajes que queramos 
-    logging.basicConfig(filename='GeneradorEscenasPython.log', level=logging.DEBUG,force=True) 
+async def main(pregunta, nombre_archivo):
+
     logging.info("Linea 575: Iniciando orquestador")
     if not USE_GUIDANCE: #Inicialización y detección de los modelos
         await iniciar_servidor_especialista()
@@ -610,39 +610,37 @@ async def main():
 
                 logger.info(f"Línea 608: Tools descubiertas: {[t['name'] for t in tools_info]}")
                 logger.info(f"Línea 609: Resources descubiertos: {[r['uri'] for r in resources_info]}")
-                pregunta = "NONE"
-                while True:
-                    while pregunta == "NONE":
-                        pass
-
-                    if pregunta.lower() in ["salir", "exit", "quit"]:
-                        break
-
-                    try:
-                        resources_context = await leer_recursos_mcp(session, resources_info)
-
-                        escena = await generar_escena_con_mcp(
-                            pregunta,
-                            session,
-                            tools_info,
-                            resources_context
-                        )
-
-                        nombre_archivo = "resultado.json"
-                        with open(nombre_archivo, "w", encoding="utf-8") as f:
-                            f.write(escena.model_dump_json(indent=2))
-
-                        logger.info(f"\n Línea 632: Respuesta final guardada con éxito en: {nombre_archivo}")
-
-                    except Exception as e:
-                        logger.exception(f"Línea 635: Error procesando la solicitud: {e}")
-                        
-                    pregunta = "NONE"
+               
+                try:
+                    resources_context = await leer_recursos_mcp(session, resources_info)
+                    escena = await generar_escena_con_mcp(
+                        pregunta,
+                        session,
+                        tools_info,
+                        resources_context
+                    )
+                    
+                    with open( os.path.join( unreal.Paths.project_dir(),  nombre_archivo), "w", encoding="utf-8") as f:
+                        f.write(escena.model_dump_json(indent=2))
+                    logger.info(f"\n Línea 632: Respuesta final guardada con éxito en: {nombre_archivo}")
+                except Exception as e:
+                    logger.exception(f"Línea 635: Error procesando la solicitud: {e}")
+                   
 
 
 if __name__ == "__main__":
     try:
-        asyncio.run(main())
+        #level determina que mesnajes de log vamos a procesar, en nuestro caso pillamos DEBUG que es el más corto de todos para poder pillar todos los mensajes que queramos 
+        logging.basicConfig(filename= os.path.join( unreal.Paths.project_dir(), 'GeneradorEscenasPython.log'), level=logging.INFO,force=True)
+        for a in logging.getLogger().handlers:
+            a.flush()
+         
+        parser = argparse.ArgumentParser(description="Generador de escenas con Ollama")
+        parser.add_argument("--prompt", type=str, required=True, help="Texto de entrada para el LLM")
+        parser.add_argument("--filename", type=str, required=True, help="nombre del archivo")
+        args = parser.parse_args()
+        asyncio.run(main(pregunta=args.prompt, nombre_archivo=args.filename))
+
     except Exception as e:
         logger.error("=" * 50)
         logger.exception("DETALLE DEL ERROR:")
@@ -652,3 +650,4 @@ if __name__ == "__main__":
                 # format_exception devuelve una lista de strings en lugar de imprimir en consola
                 error = "".join(traceback.format_exception(inner_exc))
                 logger.error(error)
+
