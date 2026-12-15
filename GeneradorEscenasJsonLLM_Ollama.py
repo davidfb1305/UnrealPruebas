@@ -22,7 +22,7 @@ USE_GUIDANCE: bool = True
 # Cambiar el valor numérico para modificar el número de veces que se quiera que en caso de que la escena este mal reparada se llame a reparar
 MAX_NUM_REPARACION: int = 30
 # Inicialización de nuestro log
-logger = logging.getLogger("__name__")
+logger = logging.getLogger(__name__)
 
 # ==============================================================================
 # CONFIGURACIÓN DE PUERTOS (Los modelos se autodetectan al arrancar)
@@ -574,7 +574,7 @@ async def generar_escena_con_mcp(
 
 async def main():
     #level determina que mesnajes de log vamos a procesar, en nuestro caso pillamos DEBUG que es el más corto de todos para poder pillar todos los mensajes que queramos 
-    logging.basicConfig(filename='GeneradorEscenasPython.log', level=logging.DEBUG) 
+    logging.basicConfig(filename='GeneradorEscenasPython.log', level=logging.DEBUG,force=True) 
     logging.info("Linea 575: Iniciando orquestador")
     if not USE_GUIDANCE: #Inicialización y detección de los modelos
         await iniciar_servidor_especialista()
