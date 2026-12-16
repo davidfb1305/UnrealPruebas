@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import re
+import sys
 import traceback
 import uuid
 import logging
@@ -15,7 +16,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field, ValidationError
-import unreal
+
 
 
 # Cambia a True si deseas forzar la generación inicial con Guidance
@@ -24,6 +25,8 @@ USE_GUIDANCE: bool = True
 MAX_NUM_REPARACION: int = 30
 # Inicialización de nuestro log
 logger = logging.getLogger(__name__)
+unreal_path_dir = "NONE"
+unreal_project_dir = ""
 
 # ==============================================================================
 # CONFIGURACIÓN DE PUERTOS (Los modelos se autodetectan al arrancar)
@@ -31,11 +34,25 @@ logger = logging.getLogger(__name__)
 ORCHESTRATOR_BASE_URL = "http://localhost:11434/v1"   # Puerto de Ollama con OpenCode
 ORCHESTRATOR_API_KEY = "ollama"
 
-SPECIALIST_BASE_URL = "http://192.168.1.185:8080"      # Puerto del LLM especialista 
+SPECIALIST_BASE_URL = "http://localhost:8080"      # Puerto del LLM especialista 
 SPECIALIST_API_KEY = "sk-no-key-required"
 
 SPECIALIST_AGENT_PORT = 8001                          # Puerto interno del servidor ACP
 SPECIALIST_AGENT_URL = f"http://127.0.0.1:{SPECIALIST_AGENT_PORT}"
+
+parser = argparse.ArgumentParser(description="Generador de escenas con Ollama")
+parser.add_argument("--prompt", type=str, required=True, help="Texto de entrada para el LLM")
+parser.add_argument("--filename", type=str, required=True, help="nombre del archivo")
+parser.add_argument("--engine_dir", type=str, required=True)
+parser.add_argument("--project_dir", type=str, required=True)
+parser.add_argument("--guidance",type=bool,required=True)
+parser.add_argument("--llm_url",type=str,required=True);
+
+args = parser.parse_args()
+unreal_path_dir = args.engine_dir
+unreal_project_dir = args.project_dir
+USE_GUIDANCE = args.guidance
+SPECIALIST_BASE_URL = args.llm_url
 
 #Estos puertos y URLS se usan en Httpx para que el ACP pueda mandar los mensajes y prompts de ambos agentes entre ellos
 
@@ -346,7 +363,6 @@ class ACPClient:
 # ==========================================
 # 4. Configuración de modelos y del MCP
 # ==========================================
-
 if USE_GUIDANCE:
     llm = guidance.models.OpenAI(
         model="default",
@@ -365,14 +381,11 @@ else:
     )
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-MCP_SERVER_PATH = os.path.join(SCRIPT_DIR, "server.py")
-unreal_python_exe = os.path.join(
-    unreal.Paths.engine_dir(), 
-    "Binaries", "ThirdParty", "Python3", "Win64", "python.exe"
-)
+MCP_SERVER_PATH = os.path.join(unreal_project_dir, "server.py")
+
 server_params = StdioServerParameters(
-    command=unreal_python_exe,
-    args=[MCP_SERVER_PATH],
+    command=sys.executable,
+    args=["-u", MCP_SERVER_PATH],
     cwd=SCRIPT_DIR
 )
 
@@ -583,7 +596,7 @@ async def main(pregunta, nombre_archivo):
         logging.info(f"Línea 580: Orquestador detectado ({modelo_orq}) en {ORCHESTRATOR_BASE_URL}")
         logging.info(f"Línea 581: Especialista detectado ({modelo_esp}) en {SPECIALIST_BASE_URL} (vía {SPECIALIST_AGENT_URL})")
 
-    with open("mcp_server_err.log", "w", encoding="utf-8") as err_file:
+    with open(os.path.join(unreal_project_dir, "mcp_server_err.log"), "w", encoding="utf-8") as err_file:
         async with stdio_client(server_params, errlog=err_file) as (read, write):
             async with ClientSession(read, write) as session:
                 await session.initialize()
@@ -620,7 +633,7 @@ async def main(pregunta, nombre_archivo):
                         resources_context
                     )
                     
-                    with open( os.path.join( unreal.Paths.project_dir(),  nombre_archivo), "w", encoding="utf-8") as f:
+                    with open( os.path.join( unreal_project_dir,  nombre_archivo), "w", encoding="utf-8") as f:
                         f.write(escena.model_dump_json(indent=2))
                     logger.info(f"\n Línea 632: Respuesta final guardada con éxito en: {nombre_archivo}")
                 except Exception as e:
@@ -631,14 +644,8 @@ async def main(pregunta, nombre_archivo):
 if __name__ == "__main__":
     try:
         #level determina que mesnajes de log vamos a procesar, en nuestro caso pillamos DEBUG que es el más corto de todos para poder pillar todos los mensajes que queramos 
-        logging.basicConfig(filename= os.path.join( unreal.Paths.project_dir(), 'GeneradorEscenasPython.log'), level=logging.INFO,force=True)
-        for a in logging.getLogger().handlers:
-            a.flush()
-         
-        parser = argparse.ArgumentParser(description="Generador de escenas con Ollama")
-        parser.add_argument("--prompt", type=str, required=True, help="Texto de entrada para el LLM")
-        parser.add_argument("--filename", type=str, required=True, help="nombre del archivo")
-        args = parser.parse_args()
+       
+        logging.basicConfig(filename= os.path.join( unreal_project_dir, 'GeneradorEscenasPython.log'), level=logging.INFO,force=True)
         asyncio.run(main(pregunta=args.prompt, nombre_archivo=args.filename))
 
     except Exception as e:

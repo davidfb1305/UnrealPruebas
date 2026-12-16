@@ -17,9 +17,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
-#include "HttpModule.h"
-#include "Interfaces/IHttpRequest.h"
-#include "Interfaces/IHttpResponse.h"
+#include "Async/Async.h"
 
 #include "IPythonScriptPlugin.h" 
 #include "SceneParser.h" 
@@ -53,6 +51,7 @@ void FLLMSceneGeneratorModule::StartupModule()
 		.SetDisplayName(LOCTEXT("FLLMSceneGeneratorTabTitle", "LLM Scene Generator"))
 		.SetMenuType(ETabSpawnerMenuType::Enabled);
 	messageHistory = TMap<FString, FString>();
+	useGuidance = false;
 }
 
 void FLLMSceneGeneratorModule::ShutdownModule()
@@ -99,6 +98,37 @@ TSharedRef<SDockTab> FLLMSceneGeneratorModule::OnSpawnPluginTab(const FSpawnTabA
 						serverURL = InText.ToString();
 							})
 				]
+				// USE GUIDANCE BTN
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(0, 5)
+					[
+					SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						[
+							SNew(SCheckBox)
+								.IsChecked_Lambda([this]() -> ECheckBoxState
+									{
+										return useGuidance ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+									})
+							
+								.OnCheckStateChanged_Lambda([this](ECheckBoxState NewState)
+									{
+										useGuidance = (NewState == ECheckBoxState::Checked);
+									})
+						]
+					+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						.Padding(8, 0, 0, 0)
+						[
+							SNew(STextBlock)
+								.Text(FText::FromString(TEXT("Usar Guidance")))
+						]
+				]
+
 				//JSON FILENAME INPUT
 				+ SVerticalBox::Slot()
 				.AutoHeight()
@@ -160,37 +190,7 @@ TSharedRef<SDockTab> FLLMSceneGeneratorModule::OnSpawnPluginTab(const FSpawnTabA
 						.Text(LOCTEXT("ExecutePythonButton", "▶ Generate JSON via LLM (Python)"))
 						.ButtonColorAndOpacity(FLinearColor(0.0f, 0.5f, 1.0f, 1.0f))
 						.OnClicked_Lambda([this]() -> FReply {
-						IPythonScriptPlugin* PythonPlugin = IPythonScriptPlugin::Get();
-						if (PythonPlugin && PythonPlugin->IsPythonAvailable())
-						{
-							// 1. Ruta completa al script
-							FString ScriptPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("GeneradorEscenasJsonLLM_Ollama.py"));
-
-							// 2. Limpiar comillas dobles del prompt para no romper los argumentos de línea de comandos
-							FString SafePrompt = (GetSelectedDirectoriesContext() + ParseHistoryToString() + LLMPromptInput).Replace(TEXT("\""), TEXT("'"));
-							FString SafeFileName = SceneNameInput.IsEmpty() ? TEXT("output_scene") : SceneNameInput.Replace(TEXT("\""), TEXT(""));
-
-							// 3. Construir el comando exactamente como en terminal: "script.py" --prompt "..." --filename "..."
-							FPythonCommandEx PythonCommand;
-							PythonCommand.Command = FString::Printf(
-								TEXT("\"%s\" --prompt \"%s\" --filename \"%s\""),
-								*ScriptPath,
-								*SafePrompt,
-								*SafeFileName
-							);
-							PythonCommand.ExecutionMode = EPythonCommandExecutionMode::ExecuteFile;
-							PythonCommand.FileExecutionScope = EPythonFileExecutionScope::Public;
-
-							// 4. Ejecutar
-							if (!PythonPlugin->ExecPythonCommandEx(PythonCommand))
-							{
-								AppendLogToTerminal(FString::Printf(TEXT("[ERROR PYTHON] %s"), *PythonCommand.CommandResult));
-							}
-
-						}
-						else {
-							AppendLogToTerminal(TEXT("[ERROR] PythonPlugin no disponible."));
-						}
+						this->CallPythonScript();
 						return FReply::Handled();
 							})
 				]
@@ -689,6 +689,79 @@ FString FLLMSceneGeneratorModule::ParseHistoryToString()
 	}
 	return auxString;
 }
+
+void FLLMSceneGeneratorModule::CallPythonScript()
+{
+	// 1. Llamar a AppendLogToTerminal ANTES de entrar al hilo secundario (estamos en GameThread)
+	AppendLogToTerminal(TEXT("[SYSTEM] SENDING REQUEST TO LLM."));
+
+	// 2. Preparar rutas y argumentos en el GameThread (acceso seguro a variables miembro)
+	FString ScriptPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("GeneradorEscenasJsonLLM_Ollama.py"));
+	FString EngineDir = FPaths::ConvertRelativePathToFull(FPaths::EngineDir());
+	FString ProjectDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());
+
+	FString SafePrompt = (GetSelectedDirectoriesContext() + ParseHistoryToString() + LLMPromptInput).Replace(TEXT("\""), TEXT("'"));
+	FString SafeFileName = SceneNameInput.IsEmpty() ? TEXT("output_scene") : SceneNameInput.Replace(TEXT("\""), TEXT(""));
+	FString CurrentPrompt = LLMPromptInput;
+	FString CurrentSceneName = SceneNameInput;
+
+	// Ruta al Python embebido de Unreal Engine
+	FString PythonExe = FPaths::ConvertRelativePathToFull(FPaths::EngineDir() / TEXT("Binaries/ThirdParty/Python3/Win64/python.exe"));
+
+	if (!FPaths::FileExists(PythonExe))
+	{
+		AppendLogToTerminal(TEXT("[ERROR] No se encontró python.exe en el motor."));
+		return;
+	}
+
+	// 3. Ejecutar el proceso pesado en segundo plano
+	AsyncTask(ENamedThreads::AnyBackgroundThreadNormalTask, [this, PythonExe, ScriptPath, SafePrompt, SafeFileName, CurrentPrompt, CurrentSceneName,EngineDir,ProjectDir]()
+		{
+			FString Params = FString::Printf(
+				TEXT("\"%s\" --prompt \"%s\" --filename \"%s\" --engine_dir \"%s\" --project_dir \"%s\" --guidance \"%s\" --llm_url \"%s\""),
+				*ScriptPath,
+				*SafePrompt,
+				*SafeFileName,
+				*EngineDir,
+				*ProjectDir,
+				useGuidance ? TEXT("true") : TEXT("false"),
+				*serverURL
+			);
+
+			int32 ReturnCode = 0;
+			FString OutStdOut;
+			FString OutStdErr;
+
+			// Ejecuta el script sin bloquear el editor
+			FPlatformProcess::ExecProcess(*PythonExe, *Params, &ReturnCode, &OutStdOut, &OutStdErr);
+
+			// 4. Volver al GameThread para actualizar UI y variables de clase
+			AsyncTask(ENamedThreads::GameThread, [this, ReturnCode, OutStdOut, OutStdErr, CurrentPrompt, CurrentSceneName]()
+				{
+					if (ReturnCode != 0)
+					{
+						AppendLogToTerminal(FString::Printf(TEXT("[ERROR PYTHON] %s %s"), *OutStdErr, *OutStdOut));
+					}
+					else
+					{
+						AppendLogToTerminal(TEXT("[SYSTEM] LLM FINISH."));
+						FString auxRes;
+						FString jsonPath = FPaths::ProjectDir() / CurrentSceneName;
+						if (FFileHelper::LoadFileToString(auxRes, *jsonPath))
+						{
+							messageHistory.Add(CurrentPrompt, auxRes);
+							AppendLogToTerminal(TEXT("[SYSTEM] Prompt has been added to History."));
+						}
+						else
+						{
+							AppendLogToTerminal(TEXT("[WARNING] LLM terminó pero no se pudo leer el JSON generado."));
+						}
+					}
+				});
+		});
+}
+
+
 
 
 

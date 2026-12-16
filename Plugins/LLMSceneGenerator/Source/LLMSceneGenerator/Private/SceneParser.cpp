@@ -118,7 +118,7 @@ bool SceneParser::parseScene(const FString& fileName, UWorld* World)
 			///MESH ACTOR
 			///==========
 			
-			if (ActorClass.Equals(TEXT("MeshActor"), ESearchCase::IgnoreCase))
+			if (ActorClass.Equals(TEXT("StaticMeshActor"), ESearchCase::IgnoreCase))
 			{
 				// Spawn a new meshActor
 				AStaticMeshActor* NewMeshActor = World->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), SpawnTransform, SpawnParams);

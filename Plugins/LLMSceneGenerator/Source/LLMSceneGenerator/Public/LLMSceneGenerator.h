@@ -50,6 +50,7 @@ private:
 	FString LLMPromptInput;
 	FString TerminalOutputText;
 	FString serverURL;
+	bool useGuidance;
 	TMap<FString, FString> messageHistory;
 
 	// --- DIR TREE ---
@@ -121,4 +122,7 @@ private:
 	/// </summary>
 	/// <returns></returns>
 	FString ParseHistoryToString();
+
+	/// PYTHON
+	void CallPythonScript();
 };
